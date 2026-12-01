@@ -1,0 +1,41 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    NET_CONN_DOWN = 0,
+    NET_CONN_CONNECTING,
+    NET_CONN_UP,
+} net_conn_state_t;
+
+typedef struct {
+    net_conn_state_t wifi;
+    net_conn_state_t mqtt;
+    char ip[16];
+    int8_t rssi;
+} net_status_t;
+
+// Starts WiFi STA (auto-connect) and the MQTT client using app_cfg values.
+void net_mgr_start(void);
+
+void net_mgr_get_status(net_status_t *out);
+
+// Publish current scene id to the set topic (QoS1) and retain it on the
+// state topic. Safe from any task.
+void net_mgr_publish_scene(const char *scene_id);
+
+// Invoked in the MQTT event task when a scene command arrives.
+void net_mgr_set_scene_cmd_cb(void (*cb)(const char *scene_id));
+
+// Re-apply config after on-device edits (safe from any task).
+void net_mgr_apply_wifi(void);
+void net_mgr_apply_mqtt(void);
+
+#ifdef __cplusplus
+}
+#endif

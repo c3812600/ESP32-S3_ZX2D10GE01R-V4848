@@ -1,0 +1,300 @@
+#include "net_mgr.h"
+
+#include <string.h>
+#include <stdio.h>
+#include "esp_log.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "esp_mac.h"
+#include "esp_timer.h"
+#include "lwip/ip4_addr.h"
+#include "mqtt_client.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/event_groups.h"
+
+#include "app_config.h"
+#include "app_cfg.h"
+#include "led_fx.h"
+
+static const char *TAG = "net";
+
+#define WIFI_CONNECTED_BIT BIT0
+
+// Runtime strings must live in DRAM on this board (see app_cfg.c note).
+static char s_topic_prefix[32] = APP_MQTT_TOPIC_PREFIX;
+static char s_topic_set[64];
+static char s_topic_state[64];
+static char s_topic_status[64];
+static char s_client_id[32];
+static char s_online[8] = "online";
+static char s_offline[8] = "offline";
+static char s_msg_scene[16];
+
+static EventGroupHandle_t s_wifi_events;
+static esp_mqtt_client_handle_t s_mqtt;
+static esp_timer_handle_t s_reconnect_timer;
+static void (*s_scene_cmd_cb)(const char *scene_id);
+
+static volatile net_conn_state_t s_wifi_state = NET_CONN_DOWN;
+static volatile net_conn_state_t s_mqtt_state = NET_CONN_DOWN;
+static volatile int8_t s_rssi;
+static char s_ip[16];
+
+static void set_online_flag(bool online)
+{
+    if (!s_mqtt) {
+        return;
+    }
+    esp_mqtt_client_publish(s_mqtt, s_topic_status, online ? s_online : s_offline, 0, 1, 1);
+}
+
+static void reconnect_timer_cb(void *arg)
+{
+    esp_wifi_connect();
+}
+
+static void mqtt_start(void);
+
+static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+        s_wifi_state = NET_CONN_CONNECTING;
+        esp_wifi_connect();
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        s_wifi_state = NET_CONN_CONNECTING;
+        s_mqtt_state = NET_CONN_DOWN;
+        xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT);
+        led_fx_set_net(false, false);
+        esp_timer_start_once(s_reconnect_timer, 1000 * 1000ULL);
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
+        snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&event->ip_info.ip));
+        s_wifi_state = NET_CONN_UP;
+        wifi_ap_record_t ap;
+        s_rssi = 0;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            s_rssi = ap.rssi;
+        }
+        xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
+        ESP_LOGI(TAG, "WiFi up, ip=%s rssi=%d", s_ip, (int)s_rssi);
+        led_fx_set_net(true, false);
+        mqtt_start();
+    }
+}
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    esp_mqtt_event_handle_t event = data;
+    switch ((esp_mqtt_event_id_t)id) {
+    case MQTT_EVENT_CONNECTED:
+        s_mqtt_state = NET_CONN_UP;
+        led_fx_set_net(true, true);
+        set_online_flag(true);
+        esp_mqtt_client_subscribe(s_mqtt, s_topic_set, 1);
+        ESP_LOGI(TAG, "MQTT connected");
+        break;
+    case MQTT_EVENT_DISCONNECTED:
+        s_mqtt_state = NET_CONN_DOWN;
+        led_fx_set_net(s_wifi_state == NET_CONN_UP, false);
+        ESP_LOGW(TAG, "MQTT disconnected");
+        break;
+    case MQTT_EVENT_DATA: {
+        char topic[48] = {0};
+        char payload[16] = {0};
+        int tlen = event->topic_len < (int)sizeof(topic) - 1 ? event->topic_len : (int)sizeof(topic) - 1;
+        int dlen = event->data_len < (int)sizeof(payload) - 1 ? event->data_len : (int)sizeof(payload) - 1;
+        memcpy(topic, event->topic, tlen);
+        memcpy(payload, event->data, dlen);
+        if (strcmp(topic, s_topic_set) == 0 && s_scene_cmd_cb) {
+            s_scene_cmd_cb(payload);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+#else
+static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_id, void *data)
+{
+    esp_mqtt_event_handle_t event = data;
+    switch (event->event_id) {
+    case MQTT_EVENT_CONNECTED:
+        s_mqtt_state = NET_CONN_UP;
+        led_fx_set_net(true, true);
+        set_online_flag(true);
+        esp_mqtt_client_subscribe(s_mqtt, s_topic_set, 1);
+        ESP_LOGI(TAG, "MQTT connected");
+        break;
+    case MQTT_EVENT_DISCONNECTED:
+        s_mqtt_state = NET_CONN_DOWN;
+        led_fx_set_net(s_wifi_state == NET_CONN_UP, false);
+        ESP_LOGW(TAG, "MQTT disconnected");
+        break;
+    case MQTT_EVENT_DATA: {
+        char topic[48] = {0};
+        char payload[16] = {0};
+        int tlen = event->topic_len < (int)sizeof(topic) - 1 ? event->topic_len : (int)sizeof(topic) - 1;
+        int dlen = event->data_len < (int)sizeof(payload) - 1 ? event->data_len : (int)sizeof(payload) - 1;
+        memcpy(topic, event->topic, tlen);
+        memcpy(payload, event->data, dlen);
+        if (strcmp(topic, s_topic_set) == 0 && s_scene_cmd_cb) {
+            s_scene_cmd_cb(payload);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+#endif
+
+static void mqtt_start(void)
+{
+    if (s_mqtt) {
+        esp_mqtt_client_start(s_mqtt);
+        return;
+    }
+
+    const app_cfg_t *c = app_cfg_get();
+
+    esp_mqtt_client_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+    cfg.broker.address.hostname = c->mqtt_host;
+    cfg.broker.address.port = (uint32_t)c->mqtt_port;
+    cfg.broker.address.transport = MQTT_TRANSPORT_OVER_TCP;
+    cfg.credentials.client_id = s_client_id;
+    if (APP_MQTT_USER[0]) {
+        static char s_user[32] = APP_MQTT_USER;
+        static char s_mqpass[32] = APP_MQTT_PASS;
+        cfg.credentials.username = s_user;
+        cfg.credentials.authentication.password = s_mqpass;
+    }
+    cfg.session.last_will.topic = s_topic_status;
+    cfg.session.last_will.msg = s_offline;
+    cfg.session.last_will.qos = 1;
+    cfg.session.last_will.retain = 1;
+    cfg.network.reconnect_timeout_ms = 5000;
+#else
+    cfg.host = c->mqtt_host;
+    cfg.port = (uint32_t)c->mqtt_port;
+    cfg.transport = MQTT_TRANSPORT_OVER_TCP;
+    cfg.client_id = s_client_id;
+    if (APP_MQTT_USER[0]) {
+        static char s_user[32] = APP_MQTT_USER;
+        static char s_mqpass[32] = APP_MQTT_PASS;
+        cfg.username = s_user;
+        cfg.password = s_mqpass;
+    }
+    cfg.lwt_topic = s_topic_status;
+    cfg.lwt_msg = s_offline;
+    cfg.lwt_qos = 1;
+    cfg.lwt_retain = 1;
+    cfg.reconnect_timeout_ms = 5000;
+#endif
+
+    s_mqtt = esp_mqtt_client_init(&cfg);
+    if (!s_mqtt) {
+        ESP_LOGE(TAG, "mqtt init failed");
+        return;
+    }
+    esp_mqtt_client_register_event(s_mqtt, ESP_EVENT_ANY_ID, mqtt_event_handler, NULL);
+    esp_mqtt_client_start(s_mqtt);
+    ESP_LOGI(TAG, "mqtt starting, broker=%s:%d", c->mqtt_host, (int)c->mqtt_port);
+}
+
+void net_mgr_start(void)
+{
+    snprintf(s_topic_set, sizeof(s_topic_set), "%s/scene/set", s_topic_prefix);
+    snprintf(s_topic_state, sizeof(s_topic_state), "%s/controller/scene", s_topic_prefix);
+    snprintf(s_topic_status, sizeof(s_topic_status), "%s/controller/status", s_topic_prefix);
+
+    uint8_t mac[6];
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(s_client_id, sizeof(s_client_id), "knob-scene-%02x%02x%02x", mac[3], mac[4], mac[5]);
+
+    s_wifi_events = xEventGroupCreate();
+
+    const esp_timer_create_args_t targs = {
+        .callback = reconnect_timer_cb,
+        .name = "wifi_reconn",
+    };
+    esp_timer_create(&targs, &s_reconnect_timer);
+
+    esp_netif_init();
+    esp_event_loop_create_default();
+    esp_netif_create_default_wifi_sta();
+
+    wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_wifi_init(&init_cfg);
+    esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL);
+    esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL);
+
+    esp_wifi_set_mode(WIFI_MODE_STA);
+    net_mgr_apply_wifi();
+    esp_wifi_start();
+    ESP_LOGI(TAG, "WiFi starting, ssid=%s", app_cfg_get()->wifi_ssid);
+}
+
+void net_mgr_get_status(net_status_t *out)
+{
+    out->wifi = s_wifi_state;
+    out->mqtt = s_mqtt_state;
+    out->rssi = s_rssi;
+    strncpy(out->ip, s_ip, sizeof(out->ip));
+    out->ip[sizeof(out->ip) - 1] = 0;
+    if (s_wifi_state == NET_CONN_UP) {
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            out->rssi = ap.rssi;
+        }
+    }
+}
+
+void net_mgr_publish_scene(const char *scene_id)
+{
+    if (!s_mqtt || s_mqtt_state != NET_CONN_UP) {
+        ESP_LOGW(TAG, "publish skipped, mqtt down");
+        return;
+    }
+    strncpy(s_msg_scene, scene_id, sizeof(s_msg_scene) - 1);
+    s_msg_scene[sizeof(s_msg_scene) - 1] = 0;
+    esp_mqtt_client_publish(s_mqtt, s_topic_set, s_msg_scene, 0, 1, 0);
+    esp_mqtt_client_publish(s_mqtt, s_topic_state, s_msg_scene, 0, 1, 1);
+}
+
+void net_mgr_set_scene_cmd_cb(void (*cb)(const char *scene_id))
+{
+    s_scene_cmd_cb = cb;
+}
+
+void net_mgr_apply_wifi(void)
+{
+    const app_cfg_t *c = app_cfg_get();
+    wifi_config_t wc;
+    memset(&wc, 0, sizeof(wc));
+    memcpy(wc.sta.ssid, c->wifi_ssid, sizeof(wc.sta.ssid));
+    memcpy(wc.sta.password, c->wifi_pass, sizeof(wc.sta.password));
+    wc.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    esp_wifi_disconnect();
+    esp_wifi_set_config(WIFI_IF_STA, &wc);
+    s_wifi_state = NET_CONN_CONNECTING;
+    esp_wifi_connect();
+    ESP_LOGI(TAG, "wifi apply: ssid=%s", c->wifi_ssid);
+}
+
+void net_mgr_apply_mqtt(void)
+{
+    if (s_mqtt) {
+        esp_mqtt_client_destroy(s_mqtt);
+        s_mqtt = NULL;
+    }
+    s_mqtt_state = NET_CONN_DOWN;
+    if (s_wifi_state == NET_CONN_UP) {
+        mqtt_start();
+    }
+}

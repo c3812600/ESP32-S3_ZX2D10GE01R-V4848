@@ -1,0 +1,36 @@
+menu "Scene Controller"
+
+    config APP_WIFI_SSID
+        string "WiFi SSID"
+        default "CRE-AP_2.4G"
+
+    config APP_WIFI_PASS
+        string "WiFi password"
+        default "cre1234567890"
+
+    config APP_MQTT_HOST
+        string "MQTT broker host/IP"
+        default "192.168.1.100"
+
+    config APP_MQTT_PORT
+        int "MQTT broker port"
+        default 1883
+
+    config APP_MQTT_USER
+        string "MQTT username (optional)"
+        default ""
+
+    config APP_MQTT_PASS
+        string "MQTT password (optional)"
+        default ""
+
+    config APP_MQTT_TOPIC_PREFIX
+        string "MQTT topic prefix"
+        default "home"
+        help
+            Topics used:
+              <prefix>/scene/set       publish+subscribe, payload = scene id
+              <prefix>/controller/scene   retained, current scene id
+              <prefix>/controller/status  retained LWT online/offline
+
+endmenu

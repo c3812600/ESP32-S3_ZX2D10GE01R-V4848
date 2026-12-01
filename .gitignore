@@ -1,0 +1,9 @@
+# build outputs
+**/build/
+**/sdkconfig
+**/sdkconfig.old
+*.log
+
+# local tooling / editor
+tools/
+.vscode/
