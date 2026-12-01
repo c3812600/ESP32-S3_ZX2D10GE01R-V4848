@@ -20,8 +20,20 @@ typedef struct {
     int8_t rssi;
 } net_status_t;
 
-// Starts WiFi STA (auto-connect) and the MQTT client using app_cfg values.
+typedef enum {
+    NET_MODE_STA = 0,   // joined the LAN router
+    NET_MODE_AP,        // own hotspot, waiting for provisioning
+} net_mode_t;
+
+// Starts WiFi. If no SSID is configured (or STA cannot connect), it falls
+// back to the AP provisioning hotspot.
 void net_mgr_start(void);
+
+net_mode_t net_mgr_get_mode(void);
+const char *net_mgr_ap_name(void);   // e.g. "SceneKnob-A1B2C3"
+
+// Drop back to the AP provisioning hotspot (clears nothing by itself).
+void net_mgr_enter_ap_mode(void);
 
 void net_mgr_get_status(net_status_t *out);
 

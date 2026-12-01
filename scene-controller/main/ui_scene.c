@@ -6,6 +6,7 @@
 #include "esp_log.h"
 
 #include "app_config.h"
+#include "app_cfg.h"
 #include "scene_ctrl.h"
 #include "input_ctrl.h"
 #include "net_mgr.h"
@@ -34,6 +35,9 @@ static char str_mqtt[] = "MQTT";
 static char str_hint1[] = "旋转选择 按下执行";
 static char str_hint2[] = "长按设置";
 static char str_toast[] = "场景已执行";
+static char str_prov_title[] = "配网模式";
+static char str_prov_hint[] = "请连接热点";
+static char str_web_url[] = "浏览器访问";
 
 static lv_obj_t *s_scr_main;
 static lv_obj_t *s_card;
@@ -44,6 +48,49 @@ static lv_obj_t *s_dots[8];
 static lv_obj_t *s_toast;
 static lv_obj_t *s_wifi_dot;
 static lv_obj_t *s_mqtt_dot;
+
+static lv_obj_t *s_scr_prov;
+static lv_obj_t *s_prov_ap;
+static lv_obj_t *s_prov_url;
+static lv_obj_t *s_prov_pass;
+static bool s_showing_prov;
+
+static char s_prov_ap_buf[32];
+static char s_prov_url_buf[40];
+static char s_prov_pass_buf[24];
+
+static int32_t s_applied_dx, s_applied_dy;
+
+static void offset_children(lv_obj_t *scr, lv_coord_t dx, lv_coord_t dy)
+{
+    if (!scr || (dx == 0 && dy == 0)) {
+        return;
+    }
+    uint32_t n = lv_obj_get_child_cnt(scr);
+    for (uint32_t i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(scr, i);
+        lv_obj_set_x(c, lv_obj_get_x(c) + dx);
+        lv_obj_set_y(c, lv_obj_get_y(c) + dy);
+    }
+}
+
+void ui_offset_shift_screen(lv_obj_t *scr)
+{
+    offset_children(scr, (lv_coord_t)app_cfg_get()->ui_dx, (lv_coord_t)app_cfg_get()->ui_dy);
+}
+
+void ui_offset_reapply(int32_t dx, int32_t dy)
+{
+    int32_t ddx = dx - s_applied_dx;
+    int32_t ddy = dy - s_applied_dy;
+    if (ddx == 0 && ddy == 0) {
+        return;
+    }
+    offset_children(s_scr_main, (lv_coord_t)ddx, (lv_coord_t)ddy);
+    offset_children(s_scr_prov, (lv_coord_t)ddx, (lv_coord_t)ddy);
+    s_applied_dx = dx;
+    s_applied_dy = dy;
+}
 
 static int s_shown_index = -1;
 static volatile int s_req_show = -1;
@@ -200,6 +247,68 @@ static void build_main_screen(void)
     lv_obj_add_flag(s_toast, LV_OBJ_FLAG_HIDDEN);
 }
 
+static void build_provision_screen(void)
+{
+    s_scr_prov = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_scr_prov, lv_color_hex(COL_BG), 0);
+    lv_obj_set_style_bg_opa(s_scr_prov, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(s_scr_prov, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *title = lv_label_create(s_scr_prov);
+    lv_label_set_text_static(title, str_prov_title);
+    lv_obj_set_style_text_font(title, &font_cn_52, 0);
+    lv_obj_set_style_text_color(title, lv_color_hex(COL_TEXT), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 118);
+
+    lv_obj_t *hint = lv_label_create(s_scr_prov);
+    lv_label_set_text_static(hint, str_prov_hint);
+    lv_obj_set_style_text_font(hint, &font_cn_22, 0);
+    lv_obj_set_style_text_color(hint, lv_color_hex(COL_TEXT_DIM), 0);
+    lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 192);
+
+    s_prov_ap = lv_label_create(s_scr_prov);
+    lv_obj_set_style_text_font(s_prov_ap, &font_cn_32, 0);
+    lv_obj_set_style_text_color(s_prov_ap, lv_color_hex(COL_TEXT), 0);
+    lv_obj_align(s_prov_ap, LV_ALIGN_TOP_MID, 0, 232);
+
+    lv_obj_t *url_lbl = lv_label_create(s_scr_prov);
+    lv_label_set_text_static(url_lbl, str_web_url);
+    lv_obj_set_style_text_font(url_lbl, &font_cn_22, 0);
+    lv_obj_set_style_text_color(url_lbl, lv_color_hex(COL_TEXT_DIM), 0);
+    lv_obj_align(url_lbl, LV_ALIGN_TOP_MID, 0, 306);
+
+    s_prov_url = lv_label_create(s_scr_prov);
+    lv_obj_set_style_text_font(s_prov_url, &font_cn_22, 0);
+    lv_obj_set_style_text_color(s_prov_url, lv_color_hex(COL_TEXT), 0);
+    lv_obj_align(s_prov_url, LV_ALIGN_TOP_MID, 0, 338);
+
+    s_prov_pass = lv_label_create(s_scr_prov);
+    lv_obj_set_style_text_font(s_prov_pass, &font_cn_22, 0);
+    lv_obj_set_style_text_color(s_prov_pass, lv_color_hex(COL_TEXT), 0);
+    lv_obj_align(s_prov_pass, LV_ALIGN_TOP_MID, 0, 384);
+}
+
+static void show_mode_screen(bool force)
+{
+    bool prov = (net_mgr_get_mode() == NET_MODE_AP);
+    if (!force && prov == s_showing_prov) {
+        return;
+    }
+    s_showing_prov = prov;
+    if (prov) {
+        snprintf(s_prov_ap_buf, sizeof(s_prov_ap_buf), "%s", net_mgr_ap_name());
+        snprintf(s_prov_url_buf, sizeof(s_prov_url_buf), "http://192.168.4.1");
+        snprintf(s_prov_pass_buf, sizeof(s_prov_pass_buf), "访问密码 %s", app_cfg_get()->web_pass);
+        lv_label_set_text(s_prov_ap, s_prov_ap_buf);
+        lv_label_set_text(s_prov_url, s_prov_url_buf);
+        lv_label_set_text(s_prov_pass, s_prov_pass_buf);
+        lv_scr_load(s_scr_prov);
+    } else {
+        lv_scr_load(s_scr_main);
+        ui_scene_show(scene_index());
+    }
+}
+
 // ---- public (LVGL thread) ----
 
 void ui_scene_show(int index)
@@ -251,8 +360,7 @@ void ui_scene_toast_executed(void)
 
 void ui_scene_refresh(void)
 {
-    lv_scr_load(s_scr_main);
-    ui_scene_show(scene_index());
+    show_mode_screen(true);
 }
 
 void ui_scene_req_show(int index)
@@ -289,6 +397,13 @@ static void update_net_dots(void)
 
 static void handle_main_input(const input_evt_t *evt)
 {
+    if (s_showing_prov) {
+        // provisioning screen: only long press opens settings
+        if (evt->type == INPUT_EVT_LONG_CLICK) {
+            ui_settings_open_menu();
+        }
+        return;
+    }
     if (evt->type == INPUT_EVT_ROTATE) {
         scene_select(scene_index() + (int)evt->value);
         ui_scene_show(scene_index());
@@ -329,13 +444,22 @@ static void ui_timer_cb(lv_timer_t *t)
     while (input_ctrl_poll(&evt)) {
         handle_main_input(&evt);
     }
+    show_mode_screen(false);
     update_net_dots();
 }
 
 void ui_scene_init(void)
 {
     build_main_screen();
-    lv_scr_load(s_scr_main);
+    build_provision_screen();
+
+    // apply the saved screen-alignment offset to both static screens
+    s_applied_dx = app_cfg_get()->ui_dx;
+    s_applied_dy = app_cfg_get()->ui_dy;
+    offset_children(s_scr_main, (lv_coord_t)s_applied_dx, (lv_coord_t)s_applied_dy);
+    offset_children(s_scr_prov, (lv_coord_t)s_applied_dx, (lv_coord_t)s_applied_dy);
+
+    show_mode_screen(true);
 
     const scene_def_t *cur = scene_current();
     ui_scene_show(scene_index());

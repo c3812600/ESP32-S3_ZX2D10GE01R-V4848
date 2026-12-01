@@ -1,9 +1,11 @@
 #include "app_cfg.h"
 
 #include <string.h>
+#include <stdio.h>
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_log.h"
+#include "esp_random.h"
 
 #include "app_config.h"
 
@@ -48,12 +50,27 @@ void app_cfg_init(void)
         load_str(h, "wifi_pass", s_cfg.wifi_pass, sizeof(s_cfg.wifi_pass));
         load_str(h, "mqtt_host", s_cfg.mqtt_host, sizeof(s_cfg.mqtt_host));
         nvs_get_i32(h, "mqtt_port", &s_cfg.mqtt_port);
+        load_str(h, "web_pass", s_cfg.web_pass, sizeof(s_cfg.web_pass));
+        nvs_get_i32(h, "ui_dx", &s_cfg.ui_dx);
+        nvs_get_i32(h, "ui_dy", &s_cfg.ui_dy);
         nvs_close(h);
     }
     if (s_cfg.mqtt_port <= 0 || s_cfg.mqtt_port > 65535) {
         s_cfg.mqtt_port = APP_MQTT_PORT;
     }
-    ESP_LOGI(TAG, "cfg ready: ssid=%s mqtt=%s:%d", s_cfg.wifi_ssid, s_cfg.mqtt_host, (int)s_cfg.mqtt_port);
+    if (s_cfg.web_pass[0] == 0) {
+        snprintf(s_cfg.web_pass, sizeof(s_cfg.web_pass), "%06u",
+                 (unsigned)(esp_random() % 900000u + 100000u));
+        nvs_handle_t h2;
+        if (nvs_open("cfg", NVS_READWRITE, &h2) == ESP_OK) {
+            nvs_set_str(h2, "web_pass", s_cfg.web_pass);
+            nvs_commit(h2);
+            nvs_close(h2);
+        }
+    }
+    ESP_LOGI(TAG, "cfg ready: ssid=%s mqtt=%s:%d web_pass=%s ui=(%d,%d)",
+             s_cfg.wifi_ssid, s_cfg.mqtt_host, (int)s_cfg.mqtt_port, s_cfg.web_pass,
+             (int)s_cfg.ui_dx, (int)s_cfg.ui_dy);
 }
 
 const app_cfg_t *app_cfg_get(void)
@@ -63,7 +80,7 @@ const app_cfg_t *app_cfg_get(void)
 
 void app_cfg_set_wifi(const char *ssid, const char *pass)
 {
-    if (ssid && ssid[0]) {
+    if (ssid) {
         strncpy(s_cfg.wifi_ssid, ssid, sizeof(s_cfg.wifi_ssid) - 1);
         s_cfg.wifi_ssid[sizeof(s_cfg.wifi_ssid) - 1] = 0;
     }
@@ -84,8 +101,19 @@ void app_cfg_set_wifi(const char *ssid, const char *pass)
 void app_cfg_set_mqtt(const char *host, int32_t port)
 {
     if (host && host[0]) {
-        strncpy(s_cfg.mqtt_host, host, sizeof(s_cfg.mqtt_host) - 1);
-        s_cfg.mqtt_host[sizeof(s_cfg.mqtt_host) - 1] = 0;
+        // keep only plausible host characters (guards against stray picker input)
+        size_t n = 0;
+        for (const char *p = host; *p && n < sizeof(s_cfg.mqtt_host) - 1; p++) {
+            char c = *p;
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                c == '.' || c == '-' || c == '_' || c == ':') {
+                s_cfg.mqtt_host[n++] = c;
+            }
+        }
+        s_cfg.mqtt_host[n] = 0;
+        if (n == 0) {
+            return;
+        }
     }
     if (port > 0 && port <= 65535) {
         s_cfg.mqtt_port = port;
@@ -98,4 +126,18 @@ void app_cfg_set_mqtt(const char *host, int32_t port)
         nvs_close(h);
         ESP_LOGI(TAG, "mqtt saved: %s:%d", s_cfg.mqtt_host, (int)s_cfg.mqtt_port);
     }
+}
+
+void app_cfg_set_ui_offset(int32_t dx, int32_t dy)
+{
+    s_cfg.ui_dx = dx;
+    s_cfg.ui_dy = dy;
+    nvs_handle_t h;
+    if (nvs_open("cfg", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_set_i32(h, "ui_dx", dx);
+        nvs_set_i32(h, "ui_dy", dy);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "ui offset saved: (%d,%d)", (int)dx, (int)dy);
 }

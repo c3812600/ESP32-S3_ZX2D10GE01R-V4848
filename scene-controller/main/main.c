@@ -11,6 +11,7 @@
 #include "led_fx.h"
 #include "net_mgr.h"
 #include "ui_scene.h"
+#include "web_cfg.h"
 
 static const char *TAG = "main";
 
@@ -36,6 +37,7 @@ void app_main(void)
 
     net_mgr_set_scene_cmd_cb(scene_trigger_id);
     net_mgr_start();
+    web_cfg_start();   // LAN config portal at http://<device-ip>/
 
     qmsd_board_config_t config = QMSD_BOARD_DEFAULT_CONFIG;
     qmsd_board_init(&config);   // screen + LVGL → gui_user_init()

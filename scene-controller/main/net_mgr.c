@@ -35,7 +35,12 @@ static char s_msg_scene[16];
 static EventGroupHandle_t s_wifi_events;
 static esp_mqtt_client_handle_t s_mqtt;
 static esp_timer_handle_t s_reconnect_timer;
+static esp_timer_handle_t s_ap_fallback_timer;
 static void (*s_scene_cmd_cb)(const char *scene_id);
+
+static volatile net_mode_t s_mode = NET_MODE_STA;
+static char s_ap_name[24];
+static char s_ap_ip[16] = "192.168.4.1";
 
 static volatile net_conn_state_t s_wifi_state = NET_CONN_DOWN;
 static volatile net_conn_state_t s_mqtt_state = NET_CONN_DOWN;
@@ -55,6 +60,14 @@ static void reconnect_timer_cb(void *arg)
     esp_wifi_connect();
 }
 
+static void ap_fallback_timer_cb(void *arg)
+{
+    // STA never came up: fall back to the provisioning hotspot
+    if (s_mode == NET_MODE_STA && s_wifi_state != NET_CONN_UP) {
+        net_mgr_enter_ap_mode();
+    }
+}
+
 static void mqtt_start(void);
 
 static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -68,8 +81,12 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         xEventGroupClearBits(s_wifi_events, WIFI_CONNECTED_BIT);
         led_fx_set_net(false, false);
         esp_timer_start_once(s_reconnect_timer, 1000 * 1000ULL);
+        if (s_mode == NET_MODE_STA) {
+            esp_timer_start_once(s_ap_fallback_timer, 60 * 1000 * 1000ULL);
+        }
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
+        esp_timer_stop(s_ap_fallback_timer);
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&event->ip_info.ip));
         s_wifi_state = NET_CONN_UP;
         wifi_ap_record_t ap;
@@ -207,6 +224,41 @@ static void mqtt_start(void)
     ESP_LOGI(TAG, "mqtt starting, broker=%s:%d", c->mqtt_host, (int)c->mqtt_port);
 }
 
+void net_mgr_enter_ap_mode(void)
+{
+    ESP_LOGW(TAG, "entering AP provisioning mode (%s)", s_ap_name);
+    s_mode = NET_MODE_AP;
+    s_wifi_state = NET_CONN_UP;
+    s_mqtt_state = NET_CONN_DOWN;
+    strncpy(s_ip, s_ap_ip, sizeof(s_ip));
+    s_ip[sizeof(s_ip) - 1] = 0;
+
+    esp_timer_stop(s_reconnect_timer);
+    esp_timer_stop(s_ap_fallback_timer);
+
+    wifi_config_t ap_cfg;
+    memset(&ap_cfg, 0, sizeof(ap_cfg));
+    strncpy((char *)ap_cfg.ap.ssid, s_ap_name, sizeof(ap_cfg.ap.ssid) - 1);
+    ap_cfg.ap.ssid_len = (uint8_t)strlen(s_ap_name);
+    ap_cfg.ap.channel = 6;
+    ap_cfg.ap.max_connection = 4;
+    ap_cfg.ap.authmode = WIFI_AUTH_OPEN;
+
+    esp_wifi_set_mode(WIFI_MODE_AP);
+    esp_wifi_set_config(WIFI_IF_AP, &ap_cfg);
+    led_fx_set_net(true, false);
+}
+
+net_mode_t net_mgr_get_mode(void)
+{
+    return s_mode;
+}
+
+const char *net_mgr_ap_name(void)
+{
+    return s_ap_name;
+}
+
 void net_mgr_start(void)
 {
     snprintf(s_topic_set, sizeof(s_topic_set), "%s/scene/set", s_topic_prefix);
@@ -216,6 +268,7 @@ void net_mgr_start(void)
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(s_client_id, sizeof(s_client_id), "knob-scene-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(s_ap_name, sizeof(s_ap_name), "SceneKnob-%02X%02X%02X", mac[3], mac[4], mac[5]);
 
     s_wifi_events = xEventGroupCreate();
 
@@ -224,19 +277,35 @@ void net_mgr_start(void)
         .name = "wifi_reconn",
     };
     esp_timer_create(&targs, &s_reconnect_timer);
+    const esp_timer_create_args_t fargs = {
+        .callback = ap_fallback_timer_cb,
+        .name = "ap_fallback",
+    };
+    esp_timer_create(&fargs, &s_ap_fallback_timer);
 
     esp_netif_init();
     esp_event_loop_create_default();
     esp_netif_create_default_wifi_sta();
+    esp_netif_create_default_wifi_ap();
 
     wifi_init_config_t init_cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_wifi_init(&init_cfg);
     esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, NULL);
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL);
 
+    if (app_cfg_get()->wifi_ssid[0] == 0) {
+        // first boot: no credentials yet -> own hotspot for provisioning
+        esp_wifi_set_mode(WIFI_MODE_AP);
+        esp_wifi_start();
+        net_mgr_enter_ap_mode();
+        return;
+    }
+
+    s_mode = NET_MODE_STA;
     esp_wifi_set_mode(WIFI_MODE_STA);
-    net_mgr_apply_wifi();
     esp_wifi_start();
+    net_mgr_apply_wifi();
+    esp_timer_start_once(s_ap_fallback_timer, 60 * 1000 * 1000ULL);
     ESP_LOGI(TAG, "WiFi starting, ssid=%s", app_cfg_get()->wifi_ssid);
 }
 
@@ -247,7 +316,7 @@ void net_mgr_get_status(net_status_t *out)
     out->rssi = s_rssi;
     strncpy(out->ip, s_ip, sizeof(out->ip));
     out->ip[sizeof(out->ip) - 1] = 0;
-    if (s_wifi_state == NET_CONN_UP) {
+    if (s_mode == NET_MODE_STA && s_wifi_state == NET_CONN_UP) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
             out->rssi = ap.rssi;
@@ -275,15 +344,23 @@ void net_mgr_set_scene_cmd_cb(void (*cb)(const char *scene_id))
 void net_mgr_apply_wifi(void)
 {
     const app_cfg_t *c = app_cfg_get();
+    if (c->wifi_ssid[0] == 0) {
+        net_mgr_enter_ap_mode();
+        return;
+    }
+
+    s_mode = NET_MODE_STA;
     wifi_config_t wc;
     memset(&wc, 0, sizeof(wc));
     memcpy(wc.sta.ssid, c->wifi_ssid, sizeof(wc.sta.ssid));
     memcpy(wc.sta.password, c->wifi_pass, sizeof(wc.sta.password));
     wc.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+    esp_wifi_set_mode(WIFI_MODE_STA);
     esp_wifi_disconnect();
     esp_wifi_set_config(WIFI_IF_STA, &wc);
     s_wifi_state = NET_CONN_CONNECTING;
     esp_wifi_connect();
+    esp_timer_start_once(s_ap_fallback_timer, 60 * 1000 * 1000ULL);
     ESP_LOGI(TAG, "wifi apply: ssid=%s", c->wifi_ssid);
 }
 

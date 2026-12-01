@@ -2,11 +2,13 @@ menu "Scene Controller"
 
     config APP_WIFI_SSID
         string "WiFi SSID"
-        default "CRE-AP_2.4G"
+        default ""
+        help
+            Empty = first boot runs in AP provisioning mode (own hotspot).
 
     config APP_WIFI_PASS
         string "WiFi password"
-        default "cre1234567890"
+        default ""
 
     config APP_MQTT_HOST
         string "MQTT broker host/IP"
