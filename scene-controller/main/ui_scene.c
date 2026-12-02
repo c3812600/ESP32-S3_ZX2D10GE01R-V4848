@@ -40,6 +40,8 @@ static char str_prov_hint[] = "请连接热点";
 static char str_web_url[] = "浏览器访问";
 
 static lv_obj_t *s_scr_main;
+static lv_obj_t *s_root_main;
+static lv_obj_t *s_root_prov;
 static lv_obj_t *s_card;
 static lv_obj_t *s_card_body;
 static lv_obj_t *s_name;
@@ -59,42 +61,23 @@ static char s_prov_ap_buf[32];
 static char s_prov_url_buf[40];
 static char s_prov_pass_buf[24];
 
-static int32_t s_applied_dx, s_applied_dy;
-
-static void offset_children(lv_obj_t *scr, lv_coord_t dx, lv_coord_t dy)
-{
-    if (!scr || (dx == 0 && dy == 0)) {
-        return;
-    }
-    uint32_t n = lv_obj_get_child_cnt(scr);
-    for (uint32_t i = 0; i < n; i++) {
-        lv_obj_t *c = lv_obj_get_child(scr, i);
-        lv_obj_set_x(c, lv_obj_get_x(c) + dx);
-        lv_obj_set_y(c, lv_obj_get_y(c) + dy);
-    }
-}
-
-void ui_offset_shift_screen(lv_obj_t *scr)
-{
-    offset_children(scr, (lv_coord_t)app_cfg_get()->ui_dx, (lv_coord_t)app_cfg_get()->ui_dy);
-}
-
+// Offset is absolute: all content lives in a 480x480 root container whose
+// position IS the offset. Setting the same values twice is a no-op.
 void ui_offset_reapply(int32_t dx, int32_t dy)
 {
-    int32_t ddx = dx - s_applied_dx;
-    int32_t ddy = dy - s_applied_dy;
-    if (ddx == 0 && ddy == 0) {
-        return;
+    if (s_root_main) {
+        lv_obj_set_pos(s_root_main, (lv_coord_t)dx, (lv_coord_t)dy);
     }
-    offset_children(s_scr_main, (lv_coord_t)ddx, (lv_coord_t)ddy);
-    offset_children(s_scr_prov, (lv_coord_t)ddx, (lv_coord_t)ddy);
-    s_applied_dx = dx;
-    s_applied_dy = dy;
+    if (s_root_prov) {
+        lv_obj_set_pos(s_root_prov, (lv_coord_t)dx, (lv_coord_t)dy);
+    }
 }
 
 static int s_shown_index = -1;
 static volatile int s_req_show = -1;
 static volatile int s_req_toast = 0;
+static volatile int s_req_off_flag;
+static volatile int32_t s_req_off_dx, s_req_off_dy;
 
 static void anim_opa_cb(void *var, int32_t v)
 {
@@ -161,6 +144,18 @@ static lv_obj_t *make_pill(lv_obj_t *parent, const char *text, lv_coord_t x,
     return pill;
 }
 
+static lv_obj_t *make_root(lv_obj_t *scr)
+{
+    lv_obj_t *root = lv_obj_create(scr);
+    lv_obj_set_size(root, 480, 480);
+    lv_obj_set_pos(root, 0, 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(root, 0, 0);
+    lv_obj_set_style_pad_all(root, 0, 0);
+    lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    return root;
+}
+
 static void build_main_screen(void)
 {
     s_scr_main = lv_obj_create(NULL);
@@ -168,12 +163,14 @@ static void build_main_screen(void)
     lv_obj_set_style_bg_opa(s_scr_main, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_scr_main, LV_OBJ_FLAG_SCROLLABLE);
 
+    s_root_main = make_root(s_scr_main);
+
     // status pills, centered as a pair (inside the circular safe area)
-    make_pill(s_scr_main, str_wifi, -66, &s_wifi_dot);
-    make_pill(s_scr_main, str_mqtt, 66, &s_mqtt_dot);
+    make_pill(s_root_main, str_wifi, -66, &s_wifi_dot);
+    make_pill(s_root_main, str_mqtt, 66, &s_mqtt_dot);
 
     // center circular card
-    s_card = lv_obj_create(s_scr_main);
+    s_card = lv_obj_create(s_root_main);
     lv_obj_set_size(s_card, CARD_DIA, CARD_DIA);
     lv_obj_align(s_card, LV_ALIGN_TOP_MID, 0, CARD_CY - CARD_DIA / 2);
     lv_obj_set_style_bg_color(s_card, lv_color_hex(0x17171E), 0);
@@ -210,7 +207,7 @@ static void build_main_screen(void)
     int spacing = 34;
     int row_w = (n - 1) * spacing;
     for (int i = 0; i < n; i++) {
-        s_dots[i] = lv_obj_create(s_scr_main);
+        s_dots[i] = lv_obj_create(s_root_main);
         lv_obj_set_size(s_dots[i], 12, 12);
         lv_obj_set_style_radius(s_dots[i], 6, 0);
         lv_obj_set_style_bg_color(s_dots[i], lv_color_hex(COL_DOT_OFF), 0);
@@ -220,20 +217,20 @@ static void build_main_screen(void)
         lv_obj_align(s_dots[i], LV_ALIGN_TOP_MID, -row_w / 2 + i * spacing, 372);
     }
 
-    lv_obj_t *hint1 = lv_label_create(s_scr_main);
+    lv_obj_t *hint1 = lv_label_create(s_root_main);
     lv_label_set_text_static(hint1, str_hint1);
     lv_obj_set_style_text_font(hint1, &font_cn_22, 0);
     lv_obj_set_style_text_color(hint1, lv_color_hex(COL_TEXT_DIM), 0);
     lv_obj_align(hint1, LV_ALIGN_TOP_MID, 0, 408);
 
-    lv_obj_t *hint2 = lv_label_create(s_scr_main);
+    lv_obj_t *hint2 = lv_label_create(s_root_main);
     lv_label_set_text_static(hint2, str_hint2);
     lv_obj_set_style_text_font(hint2, &font_cn_22, 0);
     lv_obj_set_style_text_color(hint2, lv_color_hex(COL_TEXT_DIM), 0);
     lv_obj_align(hint2, LV_ALIGN_TOP_MID, 0, 438);
 
     // toast overlay
-    s_toast = lv_label_create(s_scr_main);
+    s_toast = lv_label_create(s_root_main);
     lv_label_set_text_static(s_toast, str_toast);
     lv_obj_set_style_text_font(s_toast, &font_cn_32, 0);
     lv_obj_set_style_text_color(s_toast, lv_color_hex(COL_TEXT), 0);
@@ -254,35 +251,37 @@ static void build_provision_screen(void)
     lv_obj_set_style_bg_opa(s_scr_prov, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_scr_prov, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *title = lv_label_create(s_scr_prov);
+    s_root_prov = make_root(s_scr_prov);
+
+    lv_obj_t *title = lv_label_create(s_root_prov);
     lv_label_set_text_static(title, str_prov_title);
     lv_obj_set_style_text_font(title, &font_cn_52, 0);
     lv_obj_set_style_text_color(title, lv_color_hex(COL_TEXT), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 118);
 
-    lv_obj_t *hint = lv_label_create(s_scr_prov);
+    lv_obj_t *hint = lv_label_create(s_root_prov);
     lv_label_set_text_static(hint, str_prov_hint);
     lv_obj_set_style_text_font(hint, &font_cn_22, 0);
     lv_obj_set_style_text_color(hint, lv_color_hex(COL_TEXT_DIM), 0);
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, 192);
 
-    s_prov_ap = lv_label_create(s_scr_prov);
+    s_prov_ap = lv_label_create(s_root_prov);
     lv_obj_set_style_text_font(s_prov_ap, &font_cn_32, 0);
     lv_obj_set_style_text_color(s_prov_ap, lv_color_hex(COL_TEXT), 0);
     lv_obj_align(s_prov_ap, LV_ALIGN_TOP_MID, 0, 232);
 
-    lv_obj_t *url_lbl = lv_label_create(s_scr_prov);
+    lv_obj_t *url_lbl = lv_label_create(s_root_prov);
     lv_label_set_text_static(url_lbl, str_web_url);
     lv_obj_set_style_text_font(url_lbl, &font_cn_22, 0);
     lv_obj_set_style_text_color(url_lbl, lv_color_hex(COL_TEXT_DIM), 0);
     lv_obj_align(url_lbl, LV_ALIGN_TOP_MID, 0, 306);
 
-    s_prov_url = lv_label_create(s_scr_prov);
+    s_prov_url = lv_label_create(s_root_prov);
     lv_obj_set_style_text_font(s_prov_url, &font_cn_22, 0);
     lv_obj_set_style_text_color(s_prov_url, lv_color_hex(COL_TEXT), 0);
     lv_obj_align(s_prov_url, LV_ALIGN_TOP_MID, 0, 338);
 
-    s_prov_pass = lv_label_create(s_scr_prov);
+    s_prov_pass = lv_label_create(s_root_prov);
     lv_obj_set_style_text_font(s_prov_pass, &font_cn_22, 0);
     lv_obj_set_style_text_color(s_prov_pass, lv_color_hex(COL_TEXT), 0);
     lv_obj_align(s_prov_pass, LV_ALIGN_TOP_MID, 0, 384);
@@ -373,6 +372,13 @@ void ui_scene_req_toast(void)
     s_req_toast = 1;
 }
 
+void ui_scene_req_offset(int32_t dx, int32_t dy)
+{
+    s_req_off_dx = dx;
+    s_req_off_dy = dy;
+    s_req_off_flag = 1;
+}
+
 // ---- timer: apply requests + input routing ----
 
 static void update_net_dots(void)
@@ -430,6 +436,10 @@ static void ui_timer_cb(lv_timer_t *t)
         s_req_toast = 0;
         ui_scene_toast_executed();
     }
+    if (s_req_off_flag) {
+        s_req_off_flag = 0;
+        ui_offset_reapply(s_req_off_dx, s_req_off_dy);
+    }
 
     if (ui_settings_active()) {
         input_evt_t evt;
@@ -453,11 +463,8 @@ void ui_scene_init(void)
     build_main_screen();
     build_provision_screen();
 
-    // apply the saved screen-alignment offset to both static screens
-    s_applied_dx = app_cfg_get()->ui_dx;
-    s_applied_dy = app_cfg_get()->ui_dy;
-    offset_children(s_scr_main, (lv_coord_t)s_applied_dx, (lv_coord_t)s_applied_dy);
-    offset_children(s_scr_prov, (lv_coord_t)s_applied_dx, (lv_coord_t)s_applied_dy);
+    // apply the saved screen-alignment offset (absolute root positioning)
+    ui_offset_reapply(app_cfg_get()->ui_dx, app_cfg_get()->ui_dy);
 
     show_mode_screen(true);
 

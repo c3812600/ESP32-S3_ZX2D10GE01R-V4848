@@ -112,6 +112,16 @@ void scene_trigger(int index)
     if (index < 0 || index >= (int)SCENE_NUM) {
         return;
     }
+    // debounce: ignore the same scene re-triggered within 300ms (echo / key bounce)
+    static int s_last_idx = -1;
+    static int64_t s_last_us;
+    int64_t now = esp_timer_get_time();
+    if (index == s_last_idx && (now - s_last_us) < 300000LL) {
+        return;
+    }
+    s_last_idx = index;
+    s_last_us = now;
+
     s_index = index;
     const scene_def_t *s = &SCENES[index];
     ESP_LOGI(TAG, "trigger scene %s (%s)", s->id, s->name);

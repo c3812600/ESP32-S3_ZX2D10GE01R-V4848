@@ -16,6 +16,8 @@ static const char *TAG = "cfg";
 static char def_ssid[33] = APP_WIFI_SSID;
 static char def_pass[65] = APP_WIFI_PASS;
 static char def_host[64] = APP_MQTT_HOST;
+static char def_mquser[32] = APP_MQTT_USER;
+static char def_mqpass[64] = APP_MQTT_PASS;
 
 static app_cfg_t s_cfg;
 
@@ -39,9 +41,13 @@ void app_cfg_init(void)
     memcpy(s_cfg.wifi_ssid, def_ssid, sizeof(s_cfg.wifi_ssid));
     memcpy(s_cfg.wifi_pass, def_pass, sizeof(s_cfg.wifi_pass));
     memcpy(s_cfg.mqtt_host, def_host, sizeof(s_cfg.mqtt_host));
+    memcpy(s_cfg.mqtt_user, def_mquser, sizeof(s_cfg.mqtt_user));
+    memcpy(s_cfg.mqtt_pass, def_mqpass, sizeof(s_cfg.mqtt_pass));
     s_cfg.wifi_ssid[sizeof(s_cfg.wifi_ssid) - 1] = 0;
     s_cfg.wifi_pass[sizeof(s_cfg.wifi_pass) - 1] = 0;
     s_cfg.mqtt_host[sizeof(s_cfg.mqtt_host) - 1] = 0;
+    s_cfg.mqtt_user[sizeof(s_cfg.mqtt_user) - 1] = 0;
+    s_cfg.mqtt_pass[sizeof(s_cfg.mqtt_pass) - 1] = 0;
     s_cfg.mqtt_port = APP_MQTT_PORT;
 
     nvs_handle_t h;
@@ -49,6 +55,8 @@ void app_cfg_init(void)
         load_str(h, "wifi_ssid", s_cfg.wifi_ssid, sizeof(s_cfg.wifi_ssid));
         load_str(h, "wifi_pass", s_cfg.wifi_pass, sizeof(s_cfg.wifi_pass));
         load_str(h, "mqtt_host", s_cfg.mqtt_host, sizeof(s_cfg.mqtt_host));
+        load_str(h, "mqtt_user", s_cfg.mqtt_user, sizeof(s_cfg.mqtt_user));
+        load_str(h, "mqtt_pass", s_cfg.mqtt_pass, sizeof(s_cfg.mqtt_pass));
         nvs_get_i32(h, "mqtt_port", &s_cfg.mqtt_port);
         load_str(h, "web_pass", s_cfg.web_pass, sizeof(s_cfg.web_pass));
         nvs_get_i32(h, "ui_dx", &s_cfg.ui_dx);
@@ -98,10 +106,10 @@ void app_cfg_set_wifi(const char *ssid, const char *pass)
     }
 }
 
-void app_cfg_set_mqtt(const char *host, int32_t port)
+void app_cfg_set_mqtt(const char *host, int32_t port, const char *user, const char *pass)
 {
     if (host && host[0]) {
-        // keep only plausible host characters (guards against stray picker input)
+        // keep only plausible host characters (guards against stray input)
         size_t n = 0;
         for (const char *p = host; *p && n < sizeof(s_cfg.mqtt_host) - 1; p++) {
             char c = *p;
@@ -111,20 +119,31 @@ void app_cfg_set_mqtt(const char *host, int32_t port)
             }
         }
         s_cfg.mqtt_host[n] = 0;
-        if (n == 0) {
-            return;
-        }
     }
     if (port > 0 && port <= 65535) {
         s_cfg.mqtt_port = port;
+    }
+    if (user && user[0]) {
+        strncpy(s_cfg.mqtt_user, user, sizeof(s_cfg.mqtt_user) - 1);
+        s_cfg.mqtt_user[sizeof(s_cfg.mqtt_user) - 1] = 0;
+        if (pass && pass[0]) {
+            strncpy(s_cfg.mqtt_pass, pass, sizeof(s_cfg.mqtt_pass) - 1);
+            s_cfg.mqtt_pass[sizeof(s_cfg.mqtt_pass) - 1] = 0;
+        }
+    } else if (user) {
+        // explicitly empty user -> drop MQTT auth entirely
+        s_cfg.mqtt_user[0] = 0;
+        s_cfg.mqtt_pass[0] = 0;
     }
     nvs_handle_t h;
     if (nvs_open("cfg", NVS_READWRITE, &h) == ESP_OK) {
         nvs_set_str(h, "mqtt_host", s_cfg.mqtt_host);
         nvs_set_i32(h, "mqtt_port", s_cfg.mqtt_port);
+        nvs_set_str(h, "mqtt_user", s_cfg.mqtt_user);
+        nvs_set_str(h, "mqtt_pass", s_cfg.mqtt_pass);
         nvs_commit(h);
         nvs_close(h);
-        ESP_LOGI(TAG, "mqtt saved: %s:%d", s_cfg.mqtt_host, (int)s_cfg.mqtt_port);
+        ESP_LOGI(TAG, "mqtt saved: %s@%s:%d", s_cfg.mqtt_user, s_cfg.mqtt_host, (int)s_cfg.mqtt_port);
     }
 }
 

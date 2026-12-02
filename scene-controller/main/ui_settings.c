@@ -124,12 +124,12 @@ static void mk_kv_row(lv_obj_t *parent, const char *key, const char *val, lv_coo
 
 static void render(void);
 
-static void render_calib(void)
+static void render_calib(lv_obj_t *root)
 {
-    mk_label(s_scr, str_calib, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 40);
+    mk_label(root, str_calib, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 40);
 
     // ring preview: should sit concentric with the round bezel when aligned
-    lv_obj_t *ring = lv_obj_create(s_scr);
+    lv_obj_t *ring = lv_obj_create(root);
     lv_obj_set_size(ring, 464, 464);
     lv_obj_align(ring, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
@@ -138,7 +138,7 @@ static void render_calib(void)
     lv_obj_set_style_border_color(ring, lv_color_hex(COL_SEL), 0);
     lv_obj_clear_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *ch = lv_obj_create(s_scr);
+    lv_obj_t *ch = lv_obj_create(root);
     lv_obj_set_size(ch, 80, 2);
     lv_obj_align(ch, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_bg_color(ch, lv_color_hex(COL_SEL), 0);
@@ -147,7 +147,7 @@ static void render_calib(void)
     lv_obj_set_style_radius(ch, 1, 0);
     lv_obj_clear_flag(ch, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t *cv = lv_obj_create(s_scr);
+    lv_obj_t *cv = lv_obj_create(root);
     lv_obj_set_size(cv, 2, 80);
     lv_obj_align(cv, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_bg_color(cv, lv_color_hex(COL_SEL), 0);
@@ -160,11 +160,11 @@ static void render_calib(void)
     static char y_buf[24];
     snprintf(x_buf, sizeof(x_buf), "%s %c%+d", str_x_off, s_calib_axis == 0 ? '>' : ' ', (int)s_cal_dx);
     snprintf(y_buf, sizeof(y_buf), "%s %c%+d", str_y_off, s_calib_axis == 1 ? '>' : ' ', (int)s_cal_dy);
-    mk_label(s_scr, x_buf, &font_cn_22, COL_TEXT, LV_ALIGN_TOP_MID, 0, 96);
-    mk_label(s_scr, y_buf, &font_cn_22, COL_TEXT, LV_ALIGN_TOP_MID, 0, 128);
+    mk_label(root, x_buf, &font_cn_22, COL_TEXT, LV_ALIGN_TOP_MID, 0, 96);
+    mk_label(root, y_buf, &font_cn_22, COL_TEXT, LV_ALIGN_TOP_MID, 0, 128);
 
-    mk_label(s_scr, str_turn_adjust, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 388);
-    mk_label(s_scr, str_press_done, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 420);
+    mk_label(root, str_turn_adjust, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 388);
+    mk_label(root, str_press_done, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 420);
 }
 
 static void render(void)
@@ -174,16 +174,28 @@ static void render(void)
     }
     lv_obj_clean(s_scr);
 
+    // all content lives in a root container; its position IS the screen offset
+    // (absolute positioning — saving the same values twice can never drift)
+    lv_obj_t *root = lv_obj_create(s_scr);
+    lv_obj_set_size(root, 480, 480);
+    bool calib = (s_page == US_CALIB);
+    lv_obj_set_pos(root, (lv_coord_t)(calib ? s_cal_dx : app_cfg_get()->ui_dx),
+                   (lv_coord_t)(calib ? s_cal_dy : app_cfg_get()->ui_dy));
+    lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(root, 0, 0);
+    lv_obj_set_style_pad_all(root, 0, 0);
+    lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+
     if (s_page == US_MENU) {
-        mk_label(s_scr, str_title, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 56);
-        mk_row(s_scr, str_web_cfg, 122, s_sel == 0);
-        mk_row(s_scr, str_sys_status, 176, s_sel == 1);
-        mk_row(s_scr, str_calib, 230, s_sel == 2);
-        mk_row(s_scr, str_reprov, 284, s_sel == 3);
-        mk_row(s_scr, str_back, 338, s_sel == 4);
-        mk_label(s_scr, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 430);
+        mk_label(root, str_title, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 56);
+        mk_row(root, str_web_cfg, 122, s_sel == 0);
+        mk_row(root, str_sys_status, 176, s_sel == 1);
+        mk_row(root, str_calib, 230, s_sel == 2);
+        mk_row(root, str_reprov, 284, s_sel == 3);
+        mk_row(root, str_back, 338, s_sel == 4);
+        mk_label(root, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 430);
     } else if (s_page == US_WEBINFO) {
-        mk_label(s_scr, str_web_cfg, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 60);
+        mk_label(root, str_web_cfg, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 60);
 
         net_status_t st;
         net_mgr_get_status(&st);
@@ -194,13 +206,13 @@ static void render(void)
         static char pass_buf[16];
         snprintf(pass_buf, sizeof(pass_buf), "%s", app_cfg_get()->web_pass);
 
-        mk_kv_row(s_scr, str_mode, ap ? str_mode_ap : str_mode_sta, 116);
-        mk_kv_row(s_scr, str_wifi, ap ? net_mgr_ap_name() : app_cfg_get()->wifi_ssid, 166);
-        mk_kv_row(s_scr, str_web_url, url_buf, 216);
-        mk_kv_row(s_scr, str_web_pass, pass_buf, 266);
-        mk_label(s_scr, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 430);
+        mk_kv_row(root, str_mode, ap ? str_mode_ap : str_mode_sta, 116);
+        mk_kv_row(root, str_wifi, ap ? net_mgr_ap_name() : app_cfg_get()->wifi_ssid, 166);
+        mk_kv_row(root, str_web_url, url_buf, 216);
+        mk_kv_row(root, str_web_pass, pass_buf, 266);
+        mk_label(root, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 430);
     } else if (s_page == US_STATUS) {
-        mk_label(s_scr, str_sys_status, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 76);
+        mk_label(root, str_sys_status, &font_cn_32, COL_TEXT, LV_ALIGN_TOP_MID, 0, 76);
 
         net_status_t st;
         net_mgr_get_status(&st);
@@ -216,19 +228,19 @@ static void render(void)
         snprintf(rssi, sizeof(rssi), "%d dBm", (int)st.rssi);
         snprintf(port_s, sizeof(port_s), "%s:%d", app_cfg_get()->mqtt_host, (int)app_cfg_get()->mqtt_port);
 
-        mk_kv_row(s_scr, str_wifi, wtxt, 132);
-        mk_kv_row(s_scr, str_ip_addr, ip, 180);
-        mk_kv_row(s_scr, str_rssi, rssi, 228);
-        mk_kv_row(s_scr, str_mqtt, mtxt, 276);
-        mk_kv_row(s_scr, str_server, port_s, 324);
-        mk_kv_row(s_scr, str_fw, APP_FW_VERSION, 372);
-        mk_label(s_scr, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 430);
+        mk_kv_row(root, str_wifi, wtxt, 132);
+        mk_kv_row(root, str_ip_addr, ip, 180);
+        mk_kv_row(root, str_rssi, rssi, 228);
+        mk_kv_row(root, str_mqtt, mtxt, 276);
+        mk_kv_row(root, str_server, port_s, 324);
+        mk_kv_row(root, str_fw, APP_FW_VERSION, 372);
+        mk_label(root, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 430);
     } else if (s_page == US_CALIB) {
-        render_calib();
+        render_calib(root);
     }
 
     // toast (shared)
-    s_toast_lbl = lv_label_create(s_scr);
+    s_toast_lbl = lv_label_create(root);
     lv_label_set_text_static(s_toast_lbl, str_saved);
     lv_obj_set_style_text_font(s_toast_lbl, &font_cn_32, 0);
     lv_obj_set_style_text_color(s_toast_lbl, lv_color_hex(COL_TEXT), 0);
@@ -239,19 +251,6 @@ static void render(void)
     lv_obj_set_style_pad_ver(s_toast_lbl, 14, 0);
     lv_obj_center(s_toast_lbl);
     lv_obj_add_flag(s_toast_lbl, LV_OBJ_FLAG_HIDDEN);
-
-    // screen-alignment offset applies to everything on this screen
-    if (s_page == US_CALIB) {
-        // live preview values
-        uint32_t n = lv_obj_get_child_cnt(s_scr);
-        for (uint32_t i = 0; i < n; i++) {
-            lv_obj_t *ch = lv_obj_get_child(s_scr, i);
-            lv_obj_set_x(ch, lv_obj_get_x(ch) + (lv_coord_t)s_cal_dx);
-            lv_obj_set_y(ch, lv_obj_get_y(ch) + (lv_coord_t)s_cal_dy);
-        }
-    } else {
-        ui_offset_shift_screen(s_scr);
-    }
 }
 
 // ---- public API ----

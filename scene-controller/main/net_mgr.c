@@ -47,6 +47,11 @@ static volatile net_conn_state_t s_mqtt_state = NET_CONN_DOWN;
 static volatile int8_t s_rssi;
 static char s_ip[16];
 
+// echo suppression: the device both publishes to and subscribes on the set
+// topic, so its own messages come back and must not re-trigger scenes.
+static char s_last_pub_id[16];
+static int64_t s_last_pub_us;
+
 static void set_online_flag(bool online)
 {
     if (!s_mqtt) {
@@ -126,7 +131,13 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         memcpy(topic, event->topic, tlen);
         memcpy(payload, event->data, dlen);
         if (strcmp(topic, s_topic_set) == 0 && s_scene_cmd_cb) {
-            s_scene_cmd_cb(payload);
+            bool own_echo = s_last_pub_id[0] && strcmp(payload, s_last_pub_id) == 0 &&
+                            (esp_timer_get_time() - s_last_pub_us) < 3000000LL;
+            if (own_echo) {
+                ESP_LOGI(TAG, "ignore own echo: %s", payload);
+            } else {
+                s_scene_cmd_cb(payload);
+            }
         }
         break;
     }
@@ -159,7 +170,13 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_i
         memcpy(topic, event->topic, tlen);
         memcpy(payload, event->data, dlen);
         if (strcmp(topic, s_topic_set) == 0 && s_scene_cmd_cb) {
-            s_scene_cmd_cb(payload);
+            bool own_echo = s_last_pub_id[0] && strcmp(payload, s_last_pub_id) == 0 &&
+                            (esp_timer_get_time() - s_last_pub_us) < 3000000LL;
+            if (own_echo) {
+                ESP_LOGI(TAG, "ignore own echo: %s", payload);
+            } else {
+                s_scene_cmd_cb(payload);
+            }
         }
         break;
     }
@@ -185,11 +202,9 @@ static void mqtt_start(void)
     cfg.broker.address.port = (uint32_t)c->mqtt_port;
     cfg.broker.address.transport = MQTT_TRANSPORT_OVER_TCP;
     cfg.credentials.client_id = s_client_id;
-    if (APP_MQTT_USER[0]) {
-        static char s_user[32] = APP_MQTT_USER;
-        static char s_mqpass[32] = APP_MQTT_PASS;
-        cfg.credentials.username = s_user;
-        cfg.credentials.authentication.password = s_mqpass;
+    if (c->mqtt_user[0]) {
+        cfg.credentials.username = c->mqtt_user;
+        cfg.credentials.authentication.password = c->mqtt_pass;
     }
     cfg.session.last_will.topic = s_topic_status;
     cfg.session.last_will.msg = s_offline;
@@ -201,11 +216,9 @@ static void mqtt_start(void)
     cfg.port = (uint32_t)c->mqtt_port;
     cfg.transport = MQTT_TRANSPORT_OVER_TCP;
     cfg.client_id = s_client_id;
-    if (APP_MQTT_USER[0]) {
-        static char s_user[32] = APP_MQTT_USER;
-        static char s_mqpass[32] = APP_MQTT_PASS;
-        cfg.username = s_user;
-        cfg.password = s_mqpass;
+    if (c->mqtt_user[0]) {
+        cfg.username = c->mqtt_user;
+        cfg.password = c->mqtt_pass;
     }
     cfg.lwt_topic = s_topic_status;
     cfg.lwt_msg = s_offline;
@@ -332,6 +345,9 @@ void net_mgr_publish_scene(const char *scene_id)
     }
     strncpy(s_msg_scene, scene_id, sizeof(s_msg_scene) - 1);
     s_msg_scene[sizeof(s_msg_scene) - 1] = 0;
+    strncpy(s_last_pub_id, scene_id, sizeof(s_last_pub_id) - 1);
+    s_last_pub_id[sizeof(s_last_pub_id) - 1] = 0;
+    s_last_pub_us = esp_timer_get_time();
     esp_mqtt_client_publish(s_mqtt, s_topic_set, s_msg_scene, 0, 1, 0);
     esp_mqtt_client_publish(s_mqtt, s_topic_state, s_msg_scene, 0, 1, 1);
 }

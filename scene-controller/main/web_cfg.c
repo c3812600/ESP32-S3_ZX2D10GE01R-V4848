@@ -11,6 +11,7 @@
 #include "app_cfg.h"
 #include "net_mgr.h"
 #include "scene_ctrl.h"
+#include "ui_scene.h"
 #include "web_page.h"
 
 static const char *TAG = "web";
@@ -70,10 +71,12 @@ static esp_err_t api_status_get(httpd_req_t *req)
 
     // build JSON on the stack; format literals are DRAM arrays (see app_cfg.c note)
     static char fmt[] = "{\"wifi_ssid\":\"%s\",\"wifi\":%d,\"ip\":\"%s\",\"rssi\":%d,"
-                        "\"mqtt\":%d,\"mqtt_host\":\"%s\",\"mqtt_port\":%d,\"scene\":\"%s\"}";
-    char out[320];
+                        "\"mqtt\":%d,\"mqtt_host\":\"%s\",\"mqtt_port\":%d,\"mqtt_user\":\"%s\","
+                        "\"scene\":\"%s\",\"ui_dx\":%d,\"ui_dy\":%d}";
+    char out[416];
     snprintf(out, sizeof(out), fmt, c->wifi_ssid, (int)st.wifi, st.ip, (int)st.rssi,
-             (int)st.mqtt, c->mqtt_host, (int)c->mqtt_port, scene_current()->id);
+             (int)st.mqtt, c->mqtt_host, (int)c->mqtt_port, c->mqtt_user,
+             scene_current()->id, (int)c->ui_dx, (int)c->ui_dy);
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
@@ -113,9 +116,14 @@ static esp_err_t api_config_post(httpd_req_t *req)
     cJSON *j_pass = cJSON_GetObjectItem(root, "wifi_pass");
     cJSON *j_host = cJSON_GetObjectItem(root, "mqtt_host");
     cJSON *j_port = cJSON_GetObjectItem(root, "mqtt_port");
+    cJSON *j_user = cJSON_GetObjectItem(root, "mqtt_user");
+    cJSON *j_mpass = cJSON_GetObjectItem(root, "mqtt_pass");
+    cJSON *j_dx = cJSON_GetObjectItem(root, "ui_dx");
+    cJSON *j_dy = cJSON_GetObjectItem(root, "ui_dy");
 
     bool wifi_changed = false;
     bool mqtt_changed = false;
+    bool offset_changed = false;
 
     if (cJSON_IsString(j_ssid) && j_ssid->valuestring[0]) {
         const char *pass = (cJSON_IsString(j_pass) && j_pass->valuestring[0])
@@ -129,16 +137,27 @@ static esp_err_t api_config_post(httpd_req_t *req)
         wifi_changed = true;
     }
 
-    if (cJSON_IsString(j_host) && j_host->valuestring[0]) {
-        int32_t port = cJSON_IsNumber(j_port) ? j_port->valueint : app_cfg_get()->mqtt_port;
-        if (port <= 0 || port > 65535) {
-            port = app_cfg_get()->mqtt_port;
+    {
+        const char *host = (cJSON_IsString(j_host) && j_host->valuestring[0]) ? j_host->valuestring : NULL;
+        int32_t port = cJSON_IsNumber(j_port) ? j_port->valueint : 0;
+        const char *user = cJSON_IsString(j_user) ? j_user->valuestring : NULL;
+        const char *mpass = (cJSON_IsString(j_mpass) && j_mpass->valuestring[0]) ? j_mpass->valuestring : NULL;
+        if (host || port || user) {
+            app_cfg_set_mqtt(host, port, user, mpass);
+            mqtt_changed = true;
         }
-        app_cfg_set_mqtt(j_host->valuestring, port);
-        mqtt_changed = true;
-    } else if (cJSON_IsNumber(j_port)) {
-        app_cfg_set_mqtt(NULL, j_port->valueint);
-        mqtt_changed = true;
+    }
+
+    if (cJSON_IsNumber(j_dx) || cJSON_IsNumber(j_dy)) {
+        int32_t dx = cJSON_IsNumber(j_dx) ? j_dx->valueint : app_cfg_get()->ui_dx;
+        int32_t dy = cJSON_IsNumber(j_dy) ? j_dy->valueint : app_cfg_get()->ui_dy;
+        if (dx < -200) dx = -200;
+        if (dx > 200) dx = 200;
+        if (dy < -200) dy = -200;
+        if (dy > 200) dy = 200;
+        app_cfg_set_ui_offset(dx, dy);
+        ui_scene_req_offset(dx, dy);
+        offset_changed = true;
     }
 
     cJSON_Delete(root);
@@ -151,7 +170,7 @@ static esp_err_t api_config_post(httpd_req_t *req)
     }
 
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, (wifi_changed || mqtt_changed) ? ok_resp : nok_resp, HTTPD_RESP_USE_STRLEN);
+    httpd_resp_send(req, (wifi_changed || mqtt_changed || offset_changed) ? ok_resp : nok_resp, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
