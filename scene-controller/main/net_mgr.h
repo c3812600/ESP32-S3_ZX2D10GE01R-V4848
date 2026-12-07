@@ -44,6 +44,12 @@ void net_mgr_publish_scene(const char *scene_id);
 // Invoked in the MQTT event task when a scene command arrives.
 void net_mgr_set_scene_cmd_cb(void (*cb)(const char *scene_id));
 
+// Device control channel:
+//   publish   home/device/<key>/<idx>/set     {"on":1,"val":50}
+//   subscribe home/device/<key>/<idx>/state   {"on":1,"val":50}
+void net_mgr_publish_dev(const char *key, int idx, bool on, int val);
+void net_mgr_set_dev_state_cb(void (*cb)(const char *key, int idx, bool on, int val));
+
 // Re-apply config after on-device edits (safe from any task).
 void net_mgr_apply_wifi(void);
 void net_mgr_apply_mqtt(void);

@@ -37,6 +37,8 @@ static esp_mqtt_client_handle_t s_mqtt;
 static esp_timer_handle_t s_reconnect_timer;
 static esp_timer_handle_t s_ap_fallback_timer;
 static void (*s_scene_cmd_cb)(const char *scene_id);
+static void (*s_dev_state_cb)(const char *key, int idx, bool on, int val);
+static char s_topic_dev[64];
 
 static volatile net_mode_t s_mode = NET_MODE_STA;
 static char s_ap_name[24];
@@ -71,6 +73,32 @@ static void ap_fallback_timer_cb(void *arg)
     if (s_mode == NET_MODE_STA && s_wifi_state != NET_CONN_UP) {
         net_mgr_enter_ap_mode();
     }
+}
+
+
+static void handle_dev_state(const char *topic, const char *payload)
+{
+    // topic: <prefix>/device/<key>/<idx>/state
+    const char *p = strstr(topic, "/device/");
+    if (!p || !s_dev_state_cb) {
+        return;
+    }
+    p += 8;
+    char key[12];
+    int n = 0;
+    while (*p && *p != '/' && n < (int)sizeof(key) - 1) {
+        key[n++] = *p++;
+    }
+    key[n] = 0;
+    if (*p != '/') {
+        return;
+    }
+    int idx = atoi(p + 1);
+    const char *on_s = strstr(payload, "\"on\":");
+    const char *val_s = strstr(payload, "\"val\":");
+    bool on = on_s ? (atoi(on_s + 5) != 0) : false;
+    int val = val_s ? atoi(val_s + 5) : 0;
+    s_dev_state_cb(key, idx, on, val);
 }
 
 static void mqtt_start(void);
@@ -116,6 +144,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         led_fx_set_net(true, true);
         set_online_flag(true);
         esp_mqtt_client_subscribe(s_mqtt, s_topic_set, 1);
+        esp_mqtt_client_subscribe(s_mqtt, s_topic_dev, 1);
         ESP_LOGI(TAG, "MQTT connected");
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -130,6 +159,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
         int dlen = event->data_len < (int)sizeof(payload) - 1 ? event->data_len : (int)sizeof(payload) - 1;
         memcpy(topic, event->topic, tlen);
         memcpy(payload, event->data, dlen);
+        handle_dev_state(topic, payload);
         if (strcmp(topic, s_topic_set) == 0 && s_scene_cmd_cb) {
             bool own_echo = s_last_pub_id[0] && strcmp(payload, s_last_pub_id) == 0 &&
                             (esp_timer_get_time() - s_last_pub_us) < 3000000LL;
@@ -155,6 +185,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_i
         led_fx_set_net(true, true);
         set_online_flag(true);
         esp_mqtt_client_subscribe(s_mqtt, s_topic_set, 1);
+        esp_mqtt_client_subscribe(s_mqtt, s_topic_dev, 1);
         ESP_LOGI(TAG, "MQTT connected");
         break;
     case MQTT_EVENT_DISCONNECTED:
@@ -169,6 +200,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base, int32_t event_i
         int dlen = event->data_len < (int)sizeof(payload) - 1 ? event->data_len : (int)sizeof(payload) - 1;
         memcpy(topic, event->topic, tlen);
         memcpy(payload, event->data, dlen);
+        handle_dev_state(topic, payload);
         if (strcmp(topic, s_topic_set) == 0 && s_scene_cmd_cb) {
             bool own_echo = s_last_pub_id[0] && strcmp(payload, s_last_pub_id) == 0 &&
                             (esp_timer_get_time() - s_last_pub_us) < 3000000LL;
@@ -277,6 +309,7 @@ void net_mgr_start(void)
     snprintf(s_topic_set, sizeof(s_topic_set), "%s/scene/set", s_topic_prefix);
     snprintf(s_topic_state, sizeof(s_topic_state), "%s/controller/scene", s_topic_prefix);
     snprintf(s_topic_status, sizeof(s_topic_status), "%s/controller/status", s_topic_prefix);
+    snprintf(s_topic_dev, sizeof(s_topic_dev), "%s/device/+/+/state", s_topic_prefix);
 
     uint8_t mac[6];
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -390,4 +423,22 @@ void net_mgr_apply_mqtt(void)
     if (s_wifi_state == NET_CONN_UP) {
         mqtt_start();
     }
+}
+
+void net_mgr_publish_dev(const char *key, int idx, bool on, int val)
+{
+    if (!s_mqtt || s_mqtt_state != NET_CONN_UP) {
+        ESP_LOGW(TAG, "dev publish skipped, mqtt down");
+        return;
+    }
+    char topic[64];
+    char payload[40];
+    snprintf(topic, sizeof(topic), "%s/device/%s/%d/set", s_topic_prefix, key, idx);
+    snprintf(payload, sizeof(payload), "{\"on\":%d,\"val\":%d}", on ? 1 : 0, val);
+    esp_mqtt_client_publish(s_mqtt, topic, payload, 0, 1, 0);
+}
+
+void net_mgr_set_dev_state_cb(void (*cb)(const char *key, int idx, bool on, int val))
+{
+    s_dev_state_cb = cb;
 }

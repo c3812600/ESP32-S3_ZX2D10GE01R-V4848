@@ -8,7 +8,7 @@
 #include "app_config.h"
 #include "net_mgr.h"
 #include "led_fx.h"
-#include "ui_scene.h"
+#include "ui_dial.h"
 
 static const char *TAG = "scene";
 
@@ -130,8 +130,7 @@ void scene_trigger(int index)
     led_fx_set_scene_color(s->r, s->g, s->b);
     led_fx_burst(s->r, s->g, s->b);
     motor_pulse();
-    ui_scene_req_show(index);
-    ui_scene_req_toast();
+    ui_dial_scene_done(index);
 }
 
 void scene_trigger_id(const char *id)

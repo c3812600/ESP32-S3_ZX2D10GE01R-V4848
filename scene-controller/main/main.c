@@ -10,7 +10,8 @@
 #include "input_ctrl.h"
 #include "led_fx.h"
 #include "net_mgr.h"
-#include "ui_scene.h"
+#include "ui_dial.h"
+#include "hub_data.h"
 #include "web_cfg.h"
 
 static const char *TAG = "main";
@@ -18,7 +19,7 @@ static const char *TAG = "main";
 // Called by the QMSD GUI framework once LVGL is ready.
 void gui_user_init(void)
 {
-    ui_scene_init();
+    ui_dial_init();
 }
 
 void app_main(void)
@@ -36,6 +37,7 @@ void app_main(void)
     input_ctrl_start();
 
     net_mgr_set_scene_cmd_cb(scene_trigger_id);
+    net_mgr_set_dev_state_cb(hub_update_dev);
     net_mgr_start();
     web_cfg_start();   // LAN config portal at http://<device-ip>/
 

@@ -11,7 +11,7 @@
 #include "app_cfg.h"
 #include "net_mgr.h"
 #include "scene_ctrl.h"
-#include "ui_scene.h"
+#include "ui_dial.h"
 #include "web_page.h"
 
 static const char *TAG = "web";
@@ -156,7 +156,7 @@ static esp_err_t api_config_post(httpd_req_t *req)
         if (dy < -200) dy = -200;
         if (dy > 200) dy = 200;
         app_cfg_set_ui_offset(dx, dy);
-        ui_scene_req_offset(dx, dy);
+        ui_dial_req_offset(dx, dy);
         offset_changed = true;
     }
 

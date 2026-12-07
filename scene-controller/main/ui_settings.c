@@ -8,7 +8,7 @@
 #include "app_config.h"
 #include "app_cfg.h"
 #include "net_mgr.h"
-#include "ui_scene.h"
+#include "ui_dial.h"
 
 LV_FONT_DECLARE(font_cn_22);
 LV_FONT_DECLARE(font_cn_32);
@@ -99,7 +99,7 @@ static lv_obj_t *mk_row(lv_obj_t *parent, const char *txt, lv_coord_t y, bool se
 static void mk_kv_row(lv_obj_t *parent, const char *key, const char *val, lv_coord_t y)
 {
     lv_obj_t *row = lv_obj_create(parent);
-    lv_obj_set_size(row, 360, 46);
+    lv_obj_set_size(row, 300, 40);
     lv_obj_align(row, LV_ALIGN_TOP_MID, 0, y);
     lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(row, 0, 0);
@@ -224,17 +224,20 @@ static void render(void)
         static char ip[20];
         static char rssi[20];
         static char port_s[88];
+        static char pass_s[16];
         snprintf(ip, sizeof(ip), "%s", st.ip[0] ? st.ip : "--");
         snprintf(rssi, sizeof(rssi), "%d dBm", (int)st.rssi);
         snprintf(port_s, sizeof(port_s), "%s:%d", app_cfg_get()->mqtt_host, (int)app_cfg_get()->mqtt_port);
+        snprintf(pass_s, sizeof(pass_s), "%s", app_cfg_get()->web_pass);
 
-        mk_kv_row(root, str_wifi, wtxt, 132);
-        mk_kv_row(root, str_ip_addr, ip, 180);
-        mk_kv_row(root, str_rssi, rssi, 228);
-        mk_kv_row(root, str_mqtt, mtxt, 276);
-        mk_kv_row(root, str_server, port_s, 324);
-        mk_kv_row(root, str_fw, APP_FW_VERSION, 372);
-        mk_label(root, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 430);
+        mk_kv_row(root, str_wifi, wtxt, 118);
+        mk_kv_row(root, str_ip_addr, ip, 160);
+        mk_kv_row(root, str_web_pass, pass_s, 202);
+        mk_kv_row(root, str_rssi, rssi, 244);
+        mk_kv_row(root, str_mqtt, mtxt, 286);
+        mk_kv_row(root, str_server, port_s, 328);
+        mk_kv_row(root, str_fw, APP_FW_VERSION, 370);
+        mk_label(root, str_hint_back, &font_cn_22, COL_TEXT_DIM, LV_ALIGN_TOP_MID, 0, 424);
     } else if (s_page == US_CALIB) {
         render_calib(root);
     }
@@ -254,6 +257,25 @@ static void render(void)
 }
 
 // ---- public API ----
+
+void ui_settings_open_page(int page)
+{
+    if (!s_scr) {
+        s_scr = lv_obj_create(NULL);
+        lv_obj_set_style_bg_color(s_scr, lv_color_hex(COL_BG), 0);
+        lv_obj_set_style_bg_opa(s_scr, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
+    }
+    s_active = true;
+    s_page = page == 0 ? US_STATUS : US_CALIB;
+    if (s_page == US_CALIB) {
+        s_calib_axis = 0;
+        s_cal_dx = app_cfg_get()->ui_dx;
+        s_cal_dy = app_cfg_get()->ui_dy;
+    }
+    lv_scr_load(s_scr);
+    render();
+}
 
 bool ui_settings_active(void)
 {
@@ -277,19 +299,13 @@ void ui_settings_open_menu(void)
 
 static void go_up(void)
 {
-    if (s_page == US_MENU) {
-        s_active = false;
-        ui_scene_refresh();
-        return;
-    }
     if (s_page == US_CALIB) {
         // cancel: drop live values, keep the saved offset
         s_cal_dx = app_cfg_get()->ui_dx;
         s_cal_dy = app_cfg_get()->ui_dy;
     }
-    s_page = US_MENU;
-    s_sel = 0;
-    render();
+    s_active = false;
+    ui_dial_refresh();
 }
 
 void ui_settings_input(const input_evt_t *evt)
@@ -314,9 +330,8 @@ void ui_settings_input(const input_evt_t *evt)
             } else {
                 app_cfg_set_ui_offset(s_cal_dx, s_cal_dy);
                 ui_offset_reapply(s_cal_dx, s_cal_dy);
-                s_page = US_MENU;
-                s_sel = 0;
-                render();
+                s_active = false;
+                ui_dial_refresh();
             }
         } else if (evt->type == INPUT_EVT_LONG_CLICK) {
             go_up();
@@ -354,10 +369,10 @@ void ui_settings_input(const input_evt_t *evt)
                 app_cfg_set_wifi("", "");
                 net_mgr_enter_ap_mode();
                 s_active = false;
-                ui_scene_refresh();
+                ui_dial_refresh();
             } else {
                 s_active = false;
-                ui_scene_refresh();
+                ui_dial_refresh();
             }
         } else {
             go_up();
